@@ -19,11 +19,12 @@ python -m pip install (packageName)
 
 nltk
 gensim
-pickle
 spacy
 
 Here is a complete list of all libraries that are used, in case you run into any troubles:
-os, nltk, gensim, random, pickle, spacy, shutil
+os, sys, random, tempfile (all built into Python), nltk, gensim, spacy
+
+The first time it runs, the script downloads two small NLTK data sets (wordnet and stopwords), so you will need an internet connection for that first run.
 
 in the root directory of the repo, there will be a python script labelled
 "MDTagger.py"
@@ -31,11 +32,13 @@ in the root directory of the repo, there will be a python script labelled
 Open this file using the rich text editor of your choice. Notepad++ will do fine, but I prefer Visual Studio Code.
 Once you are in the file, set the path variable to the path of your obsidian file folder. 
 Now, before running the python script, ensure you back up your obsidian file folder. 
-The python script will attempt to read and edit every file in the folder structure. 
+The python script will attempt to read and edit every markdown (.md) file in the folder structure. Hidden folders such as .obsidian and .trash are skipped, and empty files are left alone.
+Notes are read and written as UTF-8 (Obsidian's default). Files that aren't valid UTF-8 are skipped with a warning, and a note is only rewritten once its new tags are ready, so a failure leaves it unchanged.
 
-I recommend keeping the python script in a directory of it's own, as it spawns a few support files in whatever directory it lives in.
+Now, navigate to the folder in the command line interface of your choice, and use the command 'py MDTagger.py' to have the script find tags and associations automatically for your files.  
+You can also skip editing the file and pass the folder directly: py MDTagger.py "D:/Path/To/Your/Vault"
 
-Now, navigate to the folder in the command line interface of your choice, and use the command 'py MarkDownTagger.py' to have the script find tags and associations automatically for your files.  
+Each note gets a block at the end listing the topics found as [[links]]. Running the script again keeps the existing tags and adds any new ones.
 
 Congratulations! You now have a functioning prototype of a Memex as I have written about in my paper
 "Memex II - Knowledge Creation Through Association"

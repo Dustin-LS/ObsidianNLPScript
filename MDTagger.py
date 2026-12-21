@@ -1,20 +1,21 @@
 import os
+import random
+import sys
+import tempfile
+
 import nltk
+from nltk.corpus import wordnet as wn
 import gensim
 from gensim import corpora
-import random
-from nltk.corpus import wordnet as wn
-from nltk.stem.wordnet import WordNetLemmatizer
-import pickle
-import spacy
 from spacy.lang.en import English
-import shutil
 
 #~~~~~~ BEGINNING OF VARIABLES SECTION ~~~~~~~#
 # Any file in this path (including subdirectories) will be analyzed.
+# You can also pass the path on the command line: py MDTagger.py "D:/My Vault"
 path = "D:/Notes/AssocMemex/markdownNotes"
 
 # The lower the number, the more data will be collected and analyzed.
+# Each line of a note is skipped with this probability before training.
 # Recommended is around .2, but depends on how large of files you're analyzing.
 # The longer the documents, the higher this number can be. (between zero and one)
 PercentTrainingData = .2
@@ -22,15 +23,40 @@ PercentTrainingData = .2
 # The higher the number, the more potential associations may be found.
 # Recommended is ~5 topics, run script again to find more.
 NUM_TOPICS = 5
+
+# Only files ending in this extension are analyzed. Use ".txt" for plain text notes.
+FILE_EXTENSION = ".md"
+
+# Encoding used to read and write notes. Obsidian saves notes as UTF-8.
+ENCODING = "utf-8"
 #~~~~~~~~ END OF VARIABLES SECTION ~~~~~~~~~~~#
+
+TAG_START = "The following Tags have been added automatically"
+TAG_END = "End of Automatic Tag Area"
 
 parser = English()
 
 
+def ensure_nltk_data():
+    """Download the NLTK data this script needs, only if it isn't already installed."""
+    for resource, location in (("wordnet", "corpora/wordnet"),
+                               ("stopwords", "corpora/stopwords")):
+        try:
+            nltk.data.find(location)
+        except LookupError:
+            nltk.download(resource, quiet=True)
+            try:
+                nltk.data.find(location)
+            except LookupError:
+                print("Could not download the NLTK '" + resource + "' data.")
+                print("Check your internet connection, or run this once in Python:")
+                print("    import nltk; nltk.download('" + resource + "')")
+                sys.exit(1)
+
+
 def tokenize(text):
     lda_tokens = []
-    tokens = parser(text)
-    for token in tokens:
+    for token in parser(text):
         if token.orth_.isspace():
             continue
         elif token.like_url:
@@ -42,152 +68,148 @@ def tokenize(text):
     return lda_tokens
 
 
-nltk.download('wordnet')
-
-
 def get_lemma(word):
     lemma = wn.morphy(word)
-    if lemma is None:
-        return word
-    else:
-        return lemma
+    return word if lemma is None else lemma
 
 
-def get_lemma2(word):
-    return WordNetLemmatizer().lemmatize(word)
-
-
-"""Filter out stop words:"""
-
-nltk.download('stopwords')
-en_stop = set(nltk.corpus.stopwords.words('english'))
-
-"""Now we can define a function to prepare the text for topic modelling:"""
-
-
-def prepare_text_for_lda(text):
+def prepare_text_for_lda(text, stop_words):
     tokens = tokenize(text)
     tokens = [token for token in tokens if len(token) > 4]
-    tokens = [token for token in tokens if token not in en_stop]
-    tokens = [get_lemma(token) for token in tokens]
-    return tokens
+    tokens = [token for token in tokens if token not in stop_words]
+    return [get_lemma(token) for token in tokens]
 
 
-# This deletes out any files that are empty
-for root, dirs, files in os.walk(path):
-    for file in files:
-        size = os.stat(os.path.join(root, file)).st_size
-        if size == 0:
-            os.remove(os.path.join(root, file))
+def split_tag_block(lines):
+    """Separate a note's own text from the automatic tag block.
 
-# This filters out anything that doesn't have the file extension '.md'
-# If your files are all in .txt format, the following change can be made:
-# and the code will look for associations in all .txt files rather than .md.
-# if(file[-4:] == ".txt"):
-filelist = []
-
-for root, dirs, files in os.walk(path):
-    for file in files:
-        if(file[-3:] == ".md"):  # replaces this line here.
-            filelist.append(os.path.join(root, file))
-
-for filepath in filelist:
+    Returns (body_lines, old_tags). If the note has no complete tag block,
+    every line is returned as body and old_tags is empty.
+    """
+    stripped = [line.rstrip("\r\n") for line in lines]
     try:
-        with open(filepath, 'r') as f:
-            lines = f.readlines()
+        start = stripped.index(TAG_START)
+        end = stripped.index(TAG_END, start + 1)
+    except ValueError:
+        return lines, []
 
-        # This gets all of the old tags right off the bat.
+    old_tags = []
+    for tag in stripped[start + 1:end]:
+        tag = tag.strip()
+        if tag and tag not in old_tags:
+            old_tags.append(tag)
 
-        oldTags = []
-        TagArea = False
+    # Drop the blank separator line this script writes before the block,
+    # so re-running doesn't add a new blank line every time.
+    body_end = start
+    if body_end > 0 and stripped[body_end - 1] == "":
+        body_end -= 1
+    body = lines[:body_end] + lines[end + 1:]
+    return body, old_tags
 
-        for line in lines:
-            if line == 'End of Automatic Tag Area\n':
-                break
-            if TagArea is True and line not in oldTags:
-                oldTags.append(line)
-            if line == 'The following Tags have been added automatically\n':
-                TagArea = True
 
-        # Now, we'll re-write the entire file line by line, excluding the old tags.
+def find_topics(body_lines, stop_words):
+    """Train a topic model on one note and return the top word of each topic.
 
-        with open(filepath, 'r+') as f:
-            with open("temp.txt", "w+") as o:
-                lines = f.readlines()
-                tagArea = False
-                for line in lines:
-                    if line == 'The following Tags have been added automatically\n':
-                        tagArea = True
-                    if tagArea == False:
-                        o.write(line)
-                    if line == 'End of Automatic Tag Area\n':
-                        tagArea = False
-        shutil.move("temp.txt", filepath)
+    Returns an empty list if the note doesn't have enough usable words.
+    """
+    text_data = []
+    for line in body_lines:
+        tokens = prepare_text_for_lda(line, stop_words)
+        if tokens and random.random() > PercentTrainingData:
+            text_data.append(tokens)
 
-        # This tokenizes the text for LDA to use, taking only some amount of all the possible tokens.
-        text_data = []
-        with open(filepath, 'r') as f:
-            for line in f:
-                tokens = prepare_text_for_lda(line)
-                if random.random() > PercentTrainingData:
-                    # print(tokens)
-                    text_data.append(tokens)
+    dictionary = corpora.Dictionary(text_data)
+    if len(dictionary) == 0:
+        return []
+    corpus = [dictionary.doc2bow(text) for text in text_data]
 
-        """LDA with Gensim
-        First, we are creating a dictionary from the data, then convert to bag-of-words corpus and save the dictionary and corpus for future use.
-        """
+    ldamodel = gensim.models.ldamodel.LdaModel(
+        corpus, num_topics=NUM_TOPICS, id2word=dictionary, passes=15)
 
-        dictionary = corpora.Dictionary(text_data)
-        corpus = [dictionary.doc2bow(text) for text in text_data]
-        pickle.dump(corpus, open('corpus.pkl', 'wb'))
-        dictionary.save('dictionary.gensim')
+    topics = []
+    for topic_id in range(ldamodel.num_topics):
+        word, _weight = ldamodel.show_topic(topic_id, topn=1)[0]
+        if word not in topics:
+            topics.append(word)
+    return topics
 
-        """We are asking LDA to find 10 topics in the data:"""
-        # Num_Topics = the number of individual topics that are talked about in the paper
-        # num_words = the number of MOST relevant words to each topic that has been determined.
 
-        # currently as written, this looks for the X most relevant topics, and get's the 1 most relevant word per that topic.
-        try:
-            ldamodel = gensim.models.ldamodel.LdaModel(
-                corpus, num_topics=NUM_TOPICS, id2word=dictionary, passes=15)
-            ldamodel.save('model5.gensim')
-            topics = ldamodel.print_topics(num_words=1)
-            """Now we have the topics that are related to the data we entered.
-            We just have to do something with them"""
+def write_atomically(filepath, text):
+    """Write to a temp file beside the note, then swap it in, so a crash can't leave a half-written note."""
+    folder = os.path.dirname(filepath)
+    fd, temp_path = tempfile.mkstemp(dir=folder, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding=ENCODING, newline="") as f:
+            f.write(text)
+        os.replace(temp_path, filepath)
+    except BaseException:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise
 
-            with open(filepath, 'r') as f:
-                lines = f.readlines()
 
-    # write new tags that are not already found
-            newTags = []
-            with open(filepath, 'a') as f:
-                f.write("\n")
-                f.write("The following Tags have been added automatically\n")
-            for tag in topics:
-                topicName = tag[1]
-                topicName = topicName[7:-1]
-                toWrite = "[[" + str(topicName) + "]]\n"
-                if toWrite not in oldTags and toWrite not in newTags:
-                    newTags.append(toWrite)
-            for tag in newTags:
-                with open(filepath, 'a') as f:
-                    f.write(tag)
-    # write old tags
-            for tag in oldTags:
-                with open(filepath, 'a') as f:
-                    f.write(tag)
+def tag_file(filepath, stop_words):
+    # newline="" keeps each line's original ending (\n or \r\n) untouched.
+    with open(filepath, "r", encoding=ENCODING, newline="") as f:
+        lines = f.readlines()
 
-            with open(filepath, 'a') as f:
-                f.write("End of Automatic Tag Area\n")
-
-        except:
-            print("\n")
-            print(
-                "Unable to gather enough training/execution data. Perhaps file too small.")
-            print(filepath)
-
-    except UnicodeDecodeError:
-        print("\n")
-        print("Warning: Malformed Markdown in file: ")
+    body, old_tags = split_tag_block(lines)
+    topics = find_topics(body, stop_words)
+    if not topics:
+        print("\nUnable to gather enough training data. Perhaps the file is too small:")
         print(filepath)
-        print("Could not find tags!")
+        return
+
+    new_tags = []
+    for word in topics:
+        tag = "[[" + word + "]]"
+        if tag not in old_tags and tag not in new_tags:
+            new_tags.append(tag)
+
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    if body and not body[-1].endswith(("\n", "\r")):
+        body[-1] += newline
+
+    block = [TAG_START] + new_tags + old_tags + [TAG_END]
+    text = "".join(body) + newline + "".join(line + newline for line in block)
+    write_atomically(filepath, text)
+
+
+def find_notes(root_path):
+    notes = []
+    for root, dirs, files in os.walk(root_path):
+        # Skip hidden folders such as .obsidian, .trash and .git.
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for file in files:
+            if file.lower().endswith(FILE_EXTENSION):
+                notes.append(os.path.join(root, file))
+    return notes
+
+
+def main():
+    root_path = sys.argv[1] if len(sys.argv) > 1 else path
+    if not os.path.isdir(root_path):
+        print("Folder not found: " + root_path)
+        print("Set the path variable in MDTagger.py, or pass the folder on the command line.")
+        sys.exit(1)
+
+    ensure_nltk_data()
+    stop_words = set(nltk.corpus.stopwords.words('english'))
+
+    for filepath in find_notes(root_path):
+        if os.path.getsize(filepath) == 0:
+            continue
+        try:
+            tag_file(filepath, stop_words)
+        except UnicodeDecodeError:
+            print("\nWarning: file is not valid " + ENCODING + " text, skipped:")
+            print(filepath)
+        except Exception as error:
+            print("\nError while tagging, file left unchanged:")
+            print(filepath)
+            print(repr(error))
+
+
+if __name__ == "__main__":
+    main()
