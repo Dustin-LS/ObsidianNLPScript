@@ -1,0 +1,14 @@
+# Packages for mdtagger2.py
+# Install with:  python -m pip install -r requirements-mdtagger2.txt
+#
+# Linux tip: to avoid downloading the much larger GPU build of PyTorch, install the
+# CPU build first:  python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+# (On Windows the standard install is already the CPU build.)
+
+sentence-transformers>=5.1    # runs EmbeddingGemma; pulls in PyTorch and transformers
+transformers>=4.56            # first version with EmbeddingGemma support
+numpy
+scipy
+scikit-learn
+networkx
+PyYAML
