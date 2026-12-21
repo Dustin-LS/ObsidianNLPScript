@@ -43,3 +43,76 @@ Each note gets a block at the end listing the topics found as [[links]]. Running
 Congratulations! You now have a functioning prototype of a Memex as I have written about in my paper
 "Memex II - Knowledge Creation Through Association"
 
+---
+
+# mdtagger2.py: connections that explain themselves
+
+`mdtagger2.py` is a rewrite of MDTagger. It leaves `MDTagger.py` untouched.
+
+Instead of tagging each note with a few of its own words, it compares every note with every other note. It judges similarity three ways: meaning (EmbeddingGemma), exact terms (BM25 keyword scoring) and the links you already have. Then it tells you why two notes belong together.
+
+It runs on an ordinary laptop CPU, works offline after a one-time model download, and needs no Obsidian community plugins. Everything it writes is plain Markdown that Obsidian's built-in Graph view, Backlinks, Properties and Bases already understand.
+
+## Setup (once, while online)
+
+1. Install Python 3.10 or newer, then the packages:
+
+       python -m pip install -r requirements-mdtagger2.txt
+
+2. EmbeddingGemma requires accepting Google's Gemma licence. Sign in at huggingface.co, open https://huggingface.co/google/embeddinggemma-300m and accept the terms. Then sign in from the command line:
+
+       hf auth login
+
+3. Download the model into `models/` next to the script (about 1.2 GB):
+
+       python mdtagger2.py --download google/embeddinggemma-300m
+
+After this, the script never uses the internet.
+
+## Running it
+
+Back up your vault first.
+
+    python mdtagger2.py "D:/Path/To/Your/Vault"
+
+**Hub mode (default).** For every shared idea the script finds, it writes a hub note in a `Hubs` folder, such as `Hubs/Hub - Route reflector.md`. Each hub:
+
+- links the notes it connects, so in Graph view the hub sits between them;
+- explains why they connect: the shared idea, other terms both notes use, how similar they are in meaning (0 to 1), and the passage in each note that matches best.
+
+Your own notes are not edited. Add `--link-back` if you also want each note to list its hubs in a `hubs` property.
+
+Reviewing hubs: open `Hubs/MDTagger Hubs.base` (Bases is a core plugin) or browse the `Hubs` folder. In a hub's properties, set `status` to:
+
+- `accepted` to keep the hub exactly as it is; the script never touches it again;
+- `rejected` to drop the connection; those notes are never suggested together again.
+
+Hubs still marked `suggested` are refreshed on every run. If a suggested hub no longer applies, it is deleted, unless you've edited it (or you pass `--keep-stale`), in which case it's left alone.
+
+**Direct mode.** Use this for plain note-to-note links:
+
+    python mdtagger2.py "D:/Path/To/Your/Vault" --direct
+
+Each note gets a `related_suggested` property listing links to its closest notes, plus `related_stretch` for one less obvious match from a different folder. Review them in `MDTagger Review.base`. Move links you want to keep into a `related` property, and links you don't want into `related_rejected`; rejected links are never suggested again. Both modes also write an `MDTagger Report.md` listing every connection and why it was made.
+
+## Time limit
+
+By default the script stops embedding after 30 minutes. Progress is saved in a hidden `.mdtagger` folder inside the vault, and the next run carries on where it stopped. Notes are embedded in rounds (every note's first passage, then every second passage, and so on), so even a run that hits the limit covers the whole vault. After the first full pass, runs only re-embed notes you've changed, which takes seconds to minutes.
+
+    --timebudget 45      # change the limit (minutes)
+    --timebudget none    # no limit: embed everything in one run
+
+Removing the limit doesn't change the results. It only means a first run on a large vault finishes in one go instead of over a few runs.
+
+## Other useful options
+
+    --evaluate           hides your existing links and reports how many each method finds again (writes nothing)
+    --dry-run            shows what would change without writing anything
+    --migrate            removes the old MDTagger.py tag blocks (try with --dry-run first)
+    --exclude Templates  ignores a folder (repeatable)
+    --top-k 5            connections per note
+    --min-similarity 0.5 sets the cut-off yourself (default: calibrated from your existing links)
+    --model lsa          no-model fallback (TF-IDF + SVD), useful if PyTorch isn't available
+
+Run `python mdtagger2.py --help` for the full list.
+
